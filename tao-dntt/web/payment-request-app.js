@@ -7,7 +7,7 @@ import {
   mergeOcrDescription,
   normalizeTotal,
   scoreInvoiceDescription,
-} from "./payment-request-parser.mjs?v=20261123.17";
+} from "./payment-request-parser.mjs?v=20261223.18";
 
 const PDFJS_VERSION = "4.10.38";
 const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build`;

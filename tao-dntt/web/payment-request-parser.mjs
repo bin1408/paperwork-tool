@@ -48,7 +48,7 @@ export function correctInvoiceDescription(value) {
   if (/^dịch vụ\s+(?:(?:quảng cáo\s+)?google\s+)?ads$/i.test(text)) {
     return "Dịch vụ quảng cáo Google Ads";
   }
-  if (/dịch vụ quảng cáo google/i.test(text) && !/\bgoogle\s+ads\b/i.test(text)) {
+  if (/dịch vụ quảng cáo google/i.test(text) && !/\bgoogle(?:\s+|:\s*)ads\b/i.test(text)) {
     text = `${text} Ads`;
   }
   return text;
@@ -222,10 +222,22 @@ export function extractInvoiceItems(linesOrText) {
   const amountIncludesVat = /(?:thành\s*tiền\s*(?:có|sau)\s*thuế(?:\s*gtgt)?|amount\s*(?:including|after)\s*(?:vat|tax)|including\s*(?:vat|tax)|after\s*tax)/i.test(tableText);
   const rows = [];
   let current;
+  let pendingDescription = [];
   const finish = () => {
     if (current?.description.trim()) rows.push({ stt: current.stt, description: current.description.trim().replace(/\s+/g, " "), amount: current.amount || "" });
     current = undefined;
   };
+  const append = (description, cleaned) => {
+    if (!cleaned || (!/[\p{L}]/u.test(cleaned) && !/^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(cleaned))) return description;
+    const descriptionLower = description.toLocaleLowerCase();
+    const cleanedLower = cleaned.toLocaleLowerCase();
+    const suffixStart = description.length - cleaned.length;
+    if (suffixStart >= 0 && descriptionLower.endsWith(cleanedLower) &&
+      (suffixStart === 0 || /[\s:;,-]/u.test(description[suffixStart - 1]))) return description;
+    if (description && /[^\s]-$/.test(description)) return `${description}${cleaned}`;
+    return `${description}${description ? " " : ""}${cleaned}`;
+  };
+  let lastStt = 0;
   for (const raw of lines.slice(header + 1)) {
     let line = raw.trim();
     if (!line || isDescriptionTableHeader(line) || isTableColumnIndex(line)) continue;
@@ -235,25 +247,36 @@ export function extractInvoiceItems(linesOrText) {
     }
     const numbered = line.match(/^(?:no\.?\s*)?(\d{1,3})\s*[|.)-]?\s+(.+)$/i);
     const numberOnly = line.match(/^(\d{1,3})\s*[|.)-]?$/);
-    if (numbered && /[\p{L}]/u.test(numbered[2])) {
+    const numberedStt = numbered ? Number(numbered[1]) : NaN;
+    const expectedStt = numberedStt === (current ? lastStt + 1 : 1);
+    if (numbered && expectedStt && (/[\p{L}]/u.test(numbered[2]) || /\d/.test(numbered[2]))) {
       finish();
-      current = { stt: numbered[1], description: "", amount: "" };
+      current = { stt: numbered[1], description: pendingDescription.join(" "), amount: "" };
+      pendingDescription = [];
+      lastStt = numberedStt;
       line = numbered[2];
     } else if (numberOnly) {
+      const numberOnlyStt = Number(numberOnly[1]);
+      if (numberOnlyStt !== (current ? lastStt + 1 : 1)) continue;
       finish();
-      current = { stt: numberOnly[1], description: "", amount: "" };
+      current = { stt: numberOnly[1], description: pendingDescription.join(" "), amount: "" };
+      pendingDescription = [];
+      lastStt = numberOnlyStt;
       continue;
     }
-    if (!current) continue;
+    if (!current) {
+      if (isNonDescriptionTableLine(line)) {
+        pendingDescription = [];
+        continue;
+      }
+      const pending = cleanDescriptionLine(removeInvoiceColumns(line));
+      if (pending && (/[\p{L}]/u.test(pending) || /^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(pending))) pendingDescription.push(pending);
+      continue;
+    }
     const amounts = line.match(/(?:^|\s)(\d{1,3}(?:(?:[.,]\d{3})+|(?:\s\d{3})+))(?=\s|$)/g);
     const withoutAmounts = removeInvoiceColumns(line);
     const cleaned = cleanDescriptionLine(withoutAmounts);
-    if (cleaned && /[\p{L}]/u.test(cleaned)) {
-      if (current.description && /[^\s]-$/.test(current.description)) current.description += cleaned;
-      else current.description += `${current.description ? " " : ""}${cleaned}`;
-    } else if (/^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(line)) {
-      current.description += `${current.description ? " " : ""}${line}`;
-    }
+    current.description = append(current.description, cleaned);
     if (amounts?.length) {
       // In bilingual VAT invoices, prefer the last line amount when the
       // table explicitly contains an "including VAT" column. Otherwise the
@@ -487,6 +510,10 @@ function isDescriptionTableHeader(line) {
   return /^(?:(?:stt\s*)?no\.?|(?:stt\s*)?item|tên hàng hóa(?:,)? dịch vụ|tên hàng hoá(?:,)? dịch vụ|name of goods and services|description|đơn vị tính|đvt|dvt|unit|uom|số lượng|quantity|đơn giá|unit price|price|thành tiền|amount|thuế suất|vat rate|total amount|amount including vat)(?:\s+(?:item|đvt|dvt|unit|uom|số lượng|quantity|đơn giá|unit price|price|thành tiền|amount|gtgt|vat|rate))*$/i.test(
     normalized,
   ) || isTableHeader(normalized);
+}
+
+function isNonDescriptionTableLine(line) {
+  return /^(?:[([{]\s*)?(?:chưa\s*có\s*thuế\s*gtgt|thuế\s*suất|vat\s*rate|tiền\s*thuế(?:\s*gtgt)?|vat\s*amount|thành\s*tiền\s*có\s*thuế(?:\s*gtgt)?|amount\s*including\s*vat)(?:\s|[)%\]}]|$)/i.test(line.trim());
 }
 
 function isTableHeader(line) {
